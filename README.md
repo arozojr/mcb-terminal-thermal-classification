@@ -1,6 +1,6 @@
 # Classificação precoce de conexões em borne de minidisjuntor — dados e código
 
-Dados e código da dissertação **"Classificação precoce de conexões elétricas por análise térmica transitória e aprendizado de máquina"** (F. A. de Albuquerque Júnior, PPGEEL/EST/UEA).
+Dados e código da dissertação **"Detecção precoce de torque reduzido em conexões de minidisjuntores"** (F. A. de Albuquerque Júnior, PPGEEL/EST/UEA).
 
 O repositório contém apenas os 16 ensaios usados na classificação (cabo de 2,5 mm², níveis T10, T50 e T100). A caracterização do cabo de 1,5 mm² e a seleção das características estão no repositório do artigo inicial: [mcb-terminal-thermal-transients](https://github.com/arozojr/mcb-terminal-thermal-transients).
 
@@ -11,6 +11,8 @@ O repositório contém apenas os 16 ensaios usados na classificação (cabo de 2
 | `dados/leituras_1hz.csv` | Registros de 1 Hz dos 16 ensaios, de 60 s antes a 600 s depois do início do pulso |
 | `dados/ensaios.csv` | Nível de torque, classe e instante de início do pulso de cada ensaio |
 | `codigo/analise.py` | Calcula R_30:90 e A_90 e avalia a regressão logística ordinal por validação deixando um ensaio de fora |
+| `codigo/testes.py` | Teste de H1 e comparação complementar entre M1 e M2 |
+| `codigo/h2_permutacao_exata.py` | Teste exato de H2. Ver [método e colunas](REPRODUCAO_H2.md) |
 
 ### `dados/leituras_1hz.csv`
 
@@ -42,21 +44,36 @@ Minidisjuntor monopolar de 10 A, curva C; cabo flexível de cobre/PVC de 2,5 mm�
 
 ΔT é a temperatura do Ch1 menos a sua média nos 60 s de repouso antes do pulso.
 
+As janelas incluem o início e excluem o fim. Com registros de 1 s, a rampa usa 30 a 89, a amplitude usa 87 a 89 e o denominador usa as correntes disponíveis de 10 a 84.
+
 ## Como reproduzir
 
+Na raiz do repositório, use um ambiente virtual com Python 3.13 (conferido em 3.13.5). Os scripts sobrescrevem os respectivos CSVs. Confira se a execução terminou com sucesso antes de consultar os arquivos.
+
 ```bash
-pip install -r requirements.txt
+python -m pip install -r requirements.txt
 python codigo/analise.py
+python codigo/testes.py
+python codigo/h2_permutacao_exata.py
 ```
 
-O script grava `resultados/caracteristicas_por_ensaio.csv` e imprime o desempenho da regressão logística ordinal em três classes (T10, T50, T100) e em duas classes (apertado × torque reduzido), com a rampa e com rampa + A_90. As características são padronizadas dentro de cada partição de treinamento, e a saída é considerada inconclusiva quando a maior probabilidade fica abaixo de 0,6.
+O primeiro script grava `resultados/caracteristicas_por_ensaio.csv` e imprime o desempenho da regressão logística ordinal em três classes (T10, T50, T100) e em duas classes (apertado × torque reduzido), com a rampa e com rampa + A_90. As características são padronizadas dentro de cada partição de treinamento, e a saída é considerada inconclusiva quando a maior probabilidade fica abaixo de 0,6.
 
-Resultado esperado:
+As duas primeiras colunas de desempenho usam todos os ensaios, sem abstenção. Na decisão binária, somam-se as probabilidades de T10 e T50 antes de aplicar o limiar.
 
 | Características | 3 classes | 2 classes | Decididos com 0,6 (2 classes) |
 |---|---|---|---|
 | R_30:90 | 12/16 | 16/16 | 14 (14 certos) |
 | R_30:90 + A_90 | 13/16 | 16/16 | 15 (15 certos) |
+
+## Testes sem abstenção
+
+- **H1** usa M1 (rampa). O script sorteia 1.000 permutações dos três rótulos na ordem de `ensaios.csv` (NumPy default_rng, semente 2026). Cada permutação refaz os 16 ajustes LOO. A decisão binária usa probabilidade de torque reduzido ≥ 0,5. A análise complementar em três classes usa a classe mais provável.
+- `resultados/h1_1000.csv` registra a acurácia balanceada binária (ab2) e em três classes (ab3) por permutação. Para cada análise, conta-se quantas atingem ou superam o observado, com tolerância de 1e-12. Os valores observados são 1 e 0,755556, respectivamente. Em ambas, a contagem é zero e p = (0 + 1)/1.001. A ordem dos sorteios independe dos quatro processos de cálculo.
+- **Comparação complementar** em três classes. M2 (rampa e A_90) corrige dois erros de M1 e introduz um erro. O teste exato unilateral de McNemar para melhora de M2 resulta em p = 0,50.
+- **H2** usa o script separado e grava `resultados/h2_462.csv`. Mantendo T100 fixo, 81 das 462 atribuições atingem ou superam a acurácia balanceada observada de 63,33%. O teste exato inclui a atribuição observada e resulta em p = 0,175325.
+
+Os testes interrompem a execução se o otimizador indicar falha de convergência. Nenhuma falha recebe acurácia zero. Os resultados descrevem esta amostra de 16 ensaios.
 
 ## Licença e citação
 

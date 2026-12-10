@@ -1,84 +1,79 @@
-"""Testes estatisticos das hipoteses H1, H2 e H5 da dissertacao.
-
-- H1: teste de permutacao da acuracia balanceada (duas classes e, como
-  complemento, tres classes), com 1.000 permutacoes dos rotulos e a validacao
-  deixando um ensaio de fora refeita em cada permutacao.
-- H2 e H5: teste exato de McNemar, unilateral, sobre os ensaios discordantes.
-
-Uso:  python codigo/testes.py      (cerca de 3 minutos)
+"""H1 e comparacao complementar M1 versus M2, sem abstencao.
+Para H2, execute codigo/h2_permutacao_exata.py.
 """
+from concurrent.futures import ProcessPoolExecutor
+
 import numpy as np
 import pandas as pd
 from scipy.stats import binomtest
 
 from analise import RAIZ, ORDEM, caracteristicas, ajustar
 
-B = 1000         # numero de permutacoes
-SEMENTE = 2026   # semente do gerador, para reprodutibilidade
+B = 1000
+SEMENTE = 2026
+M1 = ["R_30_90"]
+M2 = M1 + ["A_90"]
 
 
-def probabilidades(df, cols):
-    """Probabilidades P(T100), P(T50), P(T10) de cada ensaio na validacao LOO."""
-    return np.vstack([ajustar(df.drop(i), df.loc[[i]], cols)[0] for i in df.index])
+def loo(df, cols, etapa):
+    linhas = []
+    for i in df.index:
+        try:
+            linhas.append(ajustar(df.drop(i), df.loc[[i]], cols)[0])
+        except Exception as erro:
+            exp = df.at[i, "id"]
+            raise RuntimeError(f"{etapa}, Exp {exp}: {erro}") from erro
+    return np.vstack(linhas)
 
 
-def acuracias_balanceadas(df):
-    P = probabilidades(df, ["R_30_90"])
-    y = df["y"].values
-    y2 = (y > 0).astype(int)                       # 1 = torque reduzido
-    p2 = (P[:, 1] + P[:, 2] >= 0.5).astype(int)
-    ab2 = np.mean([(p2[y2 == k] == k).mean() for k in (0, 1)])
-    p3 = P.argmax(1)
-    ab3 = np.mean([(p3[y == k] == k).mean() for k in range(3)])
+def acuracias(p, y):
+    red = y > 0
+    det = p[:, 1] + p[:, 2] >= 0.5
+    ab2 = (det[red].mean() + (~det[~red]).mean()) / 2
+    ok = p.argmax(1) == y
+    ab3 = np.mean([ok[y == k].mean() for k in range(3)])
     return ab2, ab3
 
 
-def mcnemar_unilateral(n10, n01):
-    """P(X >= n10), X ~ Binomial(n10 + n01, 0,5)."""
-    n = n10 + n01
-    return binomtest(n10, n, 0.5, alternative="greater").pvalue if n else 1.0
+def permutar(tarefa):
+    i, df = tarefa
+    p = loo(df, M1, f"Permutacao {i}")
+    return acuracias(p, df["y"].values)
 
 
 def main():
-    leituras = pd.read_csv(RAIZ / "dados" / "leituras_1hz.csv")
-    ensaios = pd.read_csv(RAIZ / "dados" / "ensaios.csv")
-    feats = leituras.groupby("id").apply(caracteristicas).reset_index()
-    df = ensaios.merge(feats, on="id")
-    df["y"] = df["nivel"].map({k: i for i, k in enumerate(ORDEM)})
-    df = df.reset_index(drop=True)
+    g = pd.read_csv(RAIZ / "dados/leituras_1hz.csv")
+    d = pd.read_csv(RAIZ / "dados/ensaios.csv")
+    f = g.groupby("id").apply(caracteristicas).reset_index()
+    df = d.merge(f, on="id", validate="one_to_one")
+    df["y"] = df["nivel"].map(dict(zip(ORDEM, range(3))))
     y = df["y"].values
+    if len(d) != 16 or [(y == k).sum() for k in range(3)] != [5, 6, 5]:
+        raise ValueError("Conferir os 16 ensaios e seus niveis")
 
-    # H2: deteccao x graduacao nas 11 montagens com torque reduzido (M1)
-    P1 = probabilidades(df, ["R_30_90"])
-    red = y > 0
-    det = (P1[:, 1] + P1[:, 2] >= 0.5)[red]
-    grad = (P1.argmax(1) == y)[red]
-    n10, n01 = int((det & ~grad).sum()), int((~det & grad).sum())
-    print(f"H2: deteccao {det.sum()}/11, graduacao {grad.sum()}/11; "
-          f"discordantes {n10} x {n01}; p = {mcnemar_unilateral(n10, n01):.4f}")
+    p1 = loo(df, M1, "M1 observado")
+    p2 = loo(df, M2, "M2 observado")
+    a, b = p1.argmax(1) == y, p2.argmax(1) == y
+    ganho, perda = int((b & ~a).sum()), int((a & ~b).sum())
+    n = ganho + perda
+    pv = binomtest(ganho, n, alternative="greater").pvalue if n else 1.0
+    print(f"McNemar complementar, 3 classes: M1 {a.sum()}/16, "
+          f"M2 {b.sum()}/16, ganhos {ganho}, perdas {perda}, p={pv}")
 
-    # H5: M2 (rampa + A90) x M1 (rampa), tres classes
-    P2 = probabilidades(df, ["R_30_90", "A_90"])
-    ok1, ok2 = P1.argmax(1) == y, P2.argmax(1) == y
-    n10, n01 = int((ok2 & ~ok1).sum()), int((ok1 & ~ok2).sum())
-    print(f"H5: M1 {ok1.sum()}/16, M2 {ok2.sum()}/16; "
-          f"discordantes {n10} x {n01}; p = {mcnemar_unilateral(n10, n01):.4f}")
-
-    # H1: teste de permutacao
-    obs = acuracias_balanceadas(df)
+    obs = acuracias(p1, y)
     rng = np.random.default_rng(SEMENTE)
-    b2 = b3 = 0
-    for _ in range(B):
-        perm = df.copy()
-        perm["y"] = rng.permutation(y)
-        try:
-            ab2, ab3 = acuracias_balanceadas(perm)
-        except Exception:            # ajuste que nao converge conta como abaixo
-            ab2 = ab3 = 0.0
-        b2 += ab2 >= obs[0] - 1e-12
-        b3 += ab3 >= obs[1] - 1e-12
-    print(f"H1: acuracia balanceada 2 classes = {obs[0]:.2f}, p = {(1 + b2) / (1 + B):.4f}")
-    print(f"    acuracia balanceada 3 classes = {obs[1]:.2f}, p = {(1 + b3) / (1 + B):.4f}")
+    tarefas = ((i, df.assign(y=rng.permutation(y))) for i in range(1, B+1))
+    with ProcessPoolExecutor(max_workers=4) as pool:
+        ab = np.array(list(pool.map(permutar, tarefas)))
+    tabela = pd.DataFrame(ab, columns=["ab2", "ab3"], index=range(1, B+1))
+    pasta = RAIZ / "resultados"
+    pasta.mkdir(exist_ok=True)
+    tabela.to_csv(pasta / "h1_1000.csv", index_label="permutacao")
+    for nome, valor, col in zip(["H1", "Complemento (3 classes)"], obs, ab.T):
+        k = int((col >= valor - 1e-12).sum())
+        print(f"{nome}: AB={valor:.6f}, >= observada: {k}/{B}, "
+              f"p={(1+k)/(1+B):.9f}")
+    print(f"{B * len(df)} ajustes das permutacoes verificados")
 
 
 if __name__ == "__main__":

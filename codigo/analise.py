@@ -6,14 +6,12 @@ deixando um ensaio de fora (LOO), com a rampa e com rampa + A_90.
 
 Uso:  python codigo/analise.py
 """
-import warnings
 from pathlib import Path
 
 import numpy as np
 import pandas as pd
 from statsmodels.miscmodels.ordinal_model import OrderedModel
 
-warnings.filterwarnings("ignore")
 RAIZ = Path(__file__).resolve().parents[1]
 LIMITE_INCONCLUSIVO = 0.6
 ORDEM = ["T100", "T50", "T10"]  # ordem crescente da rampa
@@ -36,7 +34,18 @@ def ajustar(treino, teste, cols):
     mu, sd = treino[cols].mean(), treino[cols].std(ddof=0)
     modelo = OrderedModel(treino["y"].values, ((treino[cols] - mu) / sd).values, distr="logit")
     res = modelo.fit(method="bfgs", disp=False, maxiter=5000)
-    return res.model.predict(res.params, exog=((teste[cols] - mu) / sd).values)
+    exp = teste["id"].iloc[0]
+    if not res.mle_retvals["converged"]:
+        raise RuntimeError(f"Exp {exp}: BFGS nao convergiu")
+    if not np.isfinite(res.params).all():
+        raise RuntimeError(f"Exp {exp}: parametros invalidos")
+    x = ((teste[cols] - mu) / sd).values
+    p = res.model.predict(res.params, exog=x)
+    if (p.shape != (len(teste), 3) or not np.isfinite(p).all()
+            or (p < 0).any() or (p > 1).any()
+            or not np.allclose(p.sum(axis=1), 1, rtol=0, atol=1e-10)):
+        raise RuntimeError(f"Exp {exp}: probabilidades invalidas")
+    return p
 
 
 def loo(df, cols):
